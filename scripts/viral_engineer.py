@@ -8,6 +8,16 @@ from datetime import datetime, timezone
 
 import requests
 
+try:
+    from .creative_director import detect_supplied_script
+except ImportError:
+    from creative_director import detect_supplied_script
+
+if __package__:
+    from .product_motion import is_product_motion_brief
+else:
+    from product_motion import is_product_motion_brief
+
 
 _VIRAL_FLAGS = re.compile(r"(?<!\S)--(?:phonk|viral|meme|trending)(?!\S)", re.IGNORECASE)
 _ERROR_TREND = re.compile(r"^\d{3}$")
@@ -116,6 +126,10 @@ class ViralPlan:
 
 
 def strip_viral_flags(prompt: str) -> str:
+    input_mode, script_text = detect_supplied_script(prompt)
+    if input_mode == "script":
+        start = prompt.find(script_text)
+        return _VIRAL_FLAGS.sub("", prompt[:start]).strip() + "\n" + prompt[start:]
     cleaned = _VIRAL_FLAGS.sub("", prompt)
     return re.sub(r"\s+", " ", cleaned).strip()
 
@@ -202,6 +216,9 @@ def build_viral_plan(
         if fast_cuts
         else max(7, min(12, round(duration_sec / 4.5)))
     )
+    if not fast_cuts and duration_sec <= 60 and is_product_motion_brief(prompt, archetype):
+        scene_count = 4 if duration_sec < 20 else 6
+
     # The production key rotates the hook grammar as well as the identity and
     # voice. Without it, sending the same brief twice always produced the same
     # opening pattern, which reads as the same reel being re-uploaded.

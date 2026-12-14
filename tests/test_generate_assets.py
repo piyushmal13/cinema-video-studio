@@ -194,7 +194,7 @@ class GenerateAssetsTests(unittest.TestCase):
         graph = command[command.index("-filter_complex") + 1]
         duck = "volume='if(between(t,2.840,3.100),0.45,1)':eval=frame"
         self.assertIn(duck, graph)
-        self.assertLess(graph.index(duck), graph.index("[bg][0:a]sidechaincompress"))
+        self.assertLess(graph.index(duck), graph.index("[bg][control]sidechaincompress"))
         self.assertLess(graph.index("[0:a]highpass=f=75"), graph.index("amix=inputs="))
         self.assertNotIn(duck, graph[graph.index("amix=inputs="):])
 
@@ -729,6 +729,23 @@ class GenerateAssetsTests(unittest.TestCase):
 
         self.assertEqual(result, ("media/scene_9_openverse.jpg", "image"))
         openverse.assert_called_once()
+        get.assert_not_called()
+
+    def test_licensed_only_fetch_does_not_request_synthetic_artwork(self):
+        with (
+            patch.object(generate_assets, "has_stock_video_keys", return_value=False),
+            patch.object(generate_assets, "try_archive_org_video", return_value=False),
+            patch.object(generate_assets, "try_wikimedia_video", return_value=False),
+            patch.object(generate_assets, "_fetch_wikimedia_photo", return_value=("", "none")),
+            patch.object(generate_assets, "_fetch_openverse_photo", return_value=("", "none")),
+            patch.object(generate_assets, "generate_from_environment") as comfy,
+            patch.object(generate_assets.requests, "get") as get,
+        ):
+            result = generate_assets._fetch_broll_or_ai_visual_uncached(
+                "trader at a desk", 0, "vertical", allow_generated=False
+            )
+        self.assertEqual(result, ("", "none"))
+        comfy.assert_not_called()
         get.assert_not_called()
 
     def test_generative_image_cooldown_skips_repeated_provider_calls(self):
