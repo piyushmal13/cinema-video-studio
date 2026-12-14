@@ -51,11 +51,16 @@ function mainMenu() {
         { text: "🌅 Daily Market Update", callback_data: "menu:daily" },
       ],
       [
-        { text: "🎬 New Reel", callback_data: "menu:help" },
+        { text: "🎬 New Reel", callback_data: "menu:new" },
         { text: "📊 Job Status", callback_data: "menu:status" },
       ],
       [
+        { text: "💼 IFX Product Promo", callback_data: "menu:product" },
+        { text: "📚 Trading Series", callback_data: "menu:series" },
+      ],
+      [
         { text: "🎥 Reference Video", callback_data: "menu:reference" },
+        { text: "⛔ Stop Current Job", callback_data: "menu:stop" },
       ],
     ],
   };
@@ -131,13 +136,15 @@ async function sendMenu(env, chatId) {
   await sendMessage(
     env,
     chatId,
-    "IFX Reels Studio\n\n" +
-      "Pick a production mode below, or type any topic / script directly.\n\n" +
+    "What should I create for you today?\n\n" +
+      "Choose a production mode below, or type any topic / script directly.\n\n" +
       "• 📰 Live News Reel — latest IFX Trades wire, you choose the story\n" +
       "• 🌅 Daily Market Update — verified market board + news in one reel\n" +
-      "• 🎬 New Reel — type a brief, script or product idea\n" +
+      "• 🎬 New Reel — type any original brief or script\n" +
+      "• 💼 IFX Product Promo — market an IFX Trades product or feature\n" +
+      "• 📚 Trading Series — build Day One, Day Two and continuing episodes\n" +
       "• 🎥 Reference Video — send a video/photo with a caption to reverse-engineer its style\n\n" +
-      "Commands: /news · /daily · /status · /forget · /menu",
+      "Commands: /reel · /product · /series · /news · /daily · /status · /stop · /menu",
     mainMenu()
   );
 }
@@ -218,6 +225,18 @@ async function processCallback(update, env) {
     await sendMenu(env, chatId);
     return new Response("Menu handled");
   }
+  if (data === "menu:new") {
+    await sendMessage(env, chatId, "Send /reel followed by your topic or script. Example: /reel Explain why gold spreads widen during major news.", mainMenu());
+    return new Response("New reel instructions sent");
+  }
+  if (data === "menu:product") {
+    await sendMessage(env, chatId, "Send /product followed by the IFX Trades feature, product or offer to promote. Add the audience and call to action if you have them.", mainMenu());
+    return new Response("Product instructions sent");
+  }
+  if (data === "menu:series") {
+    await sendMessage(env, chatId, "Send /series followed by the episode. Example: /series Day One of Trading Gold.", mainMenu());
+    return new Response("Series instructions sent");
+  }
 
   if (data === "menu:news") {
     return sendNewsChoices(env, chatId);
@@ -267,6 +286,10 @@ async function processCallback(update, env) {
     return new Response("Reference help handled");
   }
 
+  if (data === "menu:stop") {
+    return cancelActiveJob(env, chatId);
+  }
+
   await sendMenu(env, chatId);
   return new Response("Unknown callback; menu sent");
 }
@@ -280,6 +303,59 @@ async function statusMessage(env, chatId) {
   return job
     ? `Job ${job.request_id}\nStage: ${job.stage}\nStatus: ${job.message || "Queued"}\nUpdated: ${job.updated_at}`
     : "No recent production job was found for this chat.";
+}
+
+async function cancelActiveJob(env, chatId) {
+  if (!env.PROMPT_CONTEXT_KV) {
+    await sendMessage(env, chatId, "Job cancellation is not configured yet.", mainMenu());
+    return new Response("Job tracking unavailable", { status: 503 });
+  }
+  const activeId = await env.PROMPT_CONTEXT_KV.get(`active-job:${chatId}`);
+  const job = activeId ? await readJob(env, activeId) : null;
+  if (!job) {
+    await sendMessage(env, chatId, "No active production was found for this chat.", mainMenu());
+    return new Response("No active job");
+  }
+  if (["completed", "failed", "cancelled"].includes(String(job.stage || "").toLowerCase())) {
+    await sendMessage(env, chatId, `Job ${job.request_id} is already ${job.stage}.`, mainMenu());
+    return new Response("Job already terminal");
+  }
+
+  let cancellationAccepted = false;
+  if (job.run_id && env.GITHUB_REPO && env.GITHUB_PAT) {
+    const response = await fetch(
+      `https://api.github.com/repos/${env.GITHUB_REPO}/actions/runs/${job.run_id}/cancel`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.GITHUB_PAT}`,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json",
+          "User-Agent": "Ifxreelsm-Cinema-Bridge",
+        },
+      }
+    );
+    cancellationAccepted = response.status === 202 || response.status === 409;
+    if (!cancellationAccepted) {
+      await sendMessage(
+        env,
+        chatId,
+        `GitHub did not accept the cancellation request (${response.status}). Check /status and try again.`,
+        mainMenu()
+      );
+      return new Response("Cancellation rejected", { status: 502 });
+    }
+  }
+
+  job.stage = job.run_id ? "cancelled" : "cancel_requested";
+  job.message = job.run_id
+    ? "Cancellation requested from GitHub Actions; delivery is disabled."
+    : "Cancellation recorded before the GitHub run ID was available; the runner will stop at its next callback.";
+  job.updated_at = new Date().toISOString();
+  job.cancel_requested = true;
+  await writeJob(env, job);
+  await sendMessage(env, chatId, `⛔ ${job.message}`, mainMenu());
+  return new Response(cancellationAccepted ? "Cancellation accepted" : "Cancellation recorded");
 }
 
 function queueGitHubRender(env, clientPayload) {
@@ -407,7 +483,7 @@ function getReferenceAttachment(message) {
 }
 
 function stripCommand(text) {
-  return text.replace(/^\/(?:video|movie|cinema|reel)(?:@\w+)?\s*/i, "").trim();
+  return text.replace(/^\/(?:video|movie|cinema|reel|product|series)(?:@\w+)?\s*/i, "").trim();
 }
 
 function isFollowUp(text) {
@@ -471,8 +547,38 @@ async function handleProgress(request, env) {
   if (!jobId || !allowed.has(stage)) return new Response("Invalid job or stage", { status: 400 });
   const job = await readJob(env, jobId);
   if (!job) return new Response("Job not found or KV is not configured", { status: 404 });
+  if (job.cancel_requested && payload.run_id && /^\d+$/.test(String(payload.run_id))) {
+    const cancelResponse = await fetch(
+      `https://api.github.com/repos/${env.GITHUB_REPO}/actions/runs/${payload.run_id}/cancel`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.GITHUB_PAT}`,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json",
+          "User-Agent": "Ifxreelsm-Cinema-Bridge",
+        },
+      }
+    );
+    job.run_id = String(payload.run_id);
+    job.stage = "cancelled";
+    job.message = cancelResponse.status === 202 || cancelResponse.status === 409
+      ? "Cancellation requested from GitHub Actions; delivery is disabled."
+      : `Cancellation is pending; GitHub returned ${cancelResponse.status}.`;
+    job.updated_at = new Date().toISOString();
+    await writeJob(env, job);
+    return Response.json({
+      ok: cancelResponse.status === 202 || cancelResponse.status === 409,
+      request_id: jobId,
+      stage: job.stage,
+      cancelled: true,
+    }, { status: cancelResponse.status === 202 || cancelResponse.status === 409 ? 200 : 502 });
+  }
   job.stage = stage;
   job.message = String(payload.message || stage).slice(0, 500);
+  if (payload.run_id && /^\d+$/.test(String(payload.run_id))) {
+    job.run_id = String(payload.run_id);
+  }
   job.updated_at = new Date().toISOString();
   await writeJob(env, job);
   if (payload.notify !== false) await sendMessage(env, job.chat_id, `🎬 ${job.message}`);
@@ -555,9 +661,24 @@ export default {
       return new Response("Command handled");
     }
 
-    if (/^\/(?:start|help|menu)(?:@\w+)?$/i.test(text)) {
+    if (/^\/(?:start|help|menu)(?:@\w+)?$/i.test(text) || text === "/") {
       await sendMenu(env, chatId);
       return new Response("Command handled");
+    }
+
+    if (/^\/(?:reel|product|series)(?:@\w+)?$/i.test(text)) {
+      const command = text.match(/^\/([a-z]+)/i)?.[1]?.toLowerCase();
+      const instructions = command === "product"
+        ? "Tell me which IFX Trades product or feature to promote, the target audience and the desired call to action."
+        : command === "series"
+          ? "Tell me the episode, such as Day One of Trading Gold, and any learning goal to cover."
+          : "Add a topic, story or script after /reel.";
+      await sendMessage(env, chatId, instructions, mainMenu());
+      return new Response("Prompt requested");
+    }
+
+    if (/^\/(?:stop|cancel)(?:@\w+)?$/i.test(text)) {
+      return cancelActiveJob(env, chatId);
     }
 
     if (/^\/news(?:@\w+)?$/i.test(text)) {
@@ -588,6 +709,15 @@ export default {
     if (/^\/status(?:@\w+)?$/i.test(text)) {
       await sendMessage(env, chatId, await statusMessage(env, chatId), mainMenu());
       return new Response("Status handled");
+    }
+
+    // Never turn a misspelled or unsupported slash command into an expensive
+    // production brief. `/stop` previously rendered a full video because the
+    // generic command stripper treated it as ordinary prompt text.
+    const productionCommandWithBrief = /^\/(?:video|reel|product|series|movie|cinema)(?:@\w+)?\b/i.test(text);
+    if (/^\//.test(text) && !reference && !productionCommandWithBrief) {
+      await sendMessage(env, chatId, "Unknown command. Choose an option below or send a normal topic without a slash.", mainMenu());
+      return new Response("Unknown command ignored");
     }
 
     const prompt = stripCommand(text) || (
@@ -746,3 +876,4 @@ export default {
     return new Response("Dispatched");
   },
 };
+
