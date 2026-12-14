@@ -31,6 +31,7 @@ import rawVideoData from '../public/video_data.json';
 import { CinemaBackdrop } from './components/CinemaBackdrop';
 import { ThreeDScenes } from './components/ThreeDScenes';
 import { SceneDirector } from './components/SceneDirector';
+import { ViralScene } from './components/ViralScene';
 import { CharacterScene } from './components/animation/CharacterScene';
 import { ShotMotion } from './components/ShotMotion';
 import { SceneChoreography } from './components/SceneChoreography';
@@ -41,6 +42,18 @@ import { readableTextColor } from './utils/color';
 import { resolveSceneCraft } from './choreography/keyframes';
 
 const defaultVideoData = rawVideoData as VideoProps;
+
+// One production keeps one cast identity across every character shot. The job
+// seed still rotates the casting between reels, while sceneIndex continues to
+// drive pose, gesture, environment and camera variation inside CharacterScene.
+const stableCastSeed = (value: string): number => {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+};
 
 const CAPTION_STOPWORDS = new Set([
   'a', 'an', 'and', 'as', 'at', 'be', 'but', 'by', 'can', 'do', 'does', 'for',
@@ -276,6 +289,9 @@ export const MainVideo: React.FC<VideoProps> = (props) => {
   const editingStyle = String(videoData.editingStyle || '');
   const serifHeading = ['premium_minimal', 'photo_essay', 'cinematic_documentary'].includes(editingStyle);
   const scenes = videoData.scenes || [];
+  const productionCastSeed = stableCastSeed(
+    `${String(videoData.jobId || videoData.title || 'studio')}|${videoData.brandTag || 'brand'}`,
+  );
   // Portrait reels are full frame. The scene director still chooses the
   // authored treatment (editorial cover, photo essay, data stage, etc.) for
   // each beat; routing every portrait scene through one centered card was
@@ -331,6 +347,13 @@ export const MainVideo: React.FC<VideoProps> = (props) => {
           // cast is what makes a cartoon look like a mistake.
           const animated =
             scene.type === 'character_explain' || scene.type === 'cartoon_story';
+          // Missing footage is rescued as an explicitly authored graphic scene.
+          // Those scenes need a full-frame semantic visual, not the normal
+          // lower-third director laid over an empty gradient. ViralScene owns
+          // the complete composition and selects diagrams, comparisons,
+          // timelines, value-free 3D forms and type choreography from the
+          // scene's meaning without inventing market data.
+          const authoredGraphic = String(scene.mediaMode || '').toLowerCase() === 'graphic';
           // Cap the cast at two appearances per film: after that the beat
           // becomes a graphic scene, so the same actor does not carry the reel.
           const castOrdinal = scenes
@@ -384,7 +407,7 @@ export const MainVideo: React.FC<VideoProps> = (props) => {
                     accentColor={themeColor}
                     isCinemaMode={Boolean(videoData.isLandscape && videoData.mode === 'cinema')}
                   />
-                  {(!graphicMode || scene.type === 'three_d_globe' || scene.type === 'three_d_product') && (
+                  {!authoredGraphic && (!graphicMode || scene.type === 'three_d_globe' || scene.type === 'three_d_product') && (
                     <ThreeDScenes
                       sceneType={scene.type}
                       themeColor={themeColor}
@@ -392,32 +415,43 @@ export const MainVideo: React.FC<VideoProps> = (props) => {
                       sceneIndex={index}
                     />
                   )}
-                  {showCast && (
+                  {!authoredGraphic && showCast && (
                     <CharacterScene
                       accentColor={themeColor}
                       isLandscape={Boolean(videoData.isLandscape || videoData.format === 'landscape')}
                       scene={scene}
                       sceneIndex={index}
-                      castSeed={(scene.visualSeed ?? index * 101) + index * 2}
+                      castSeed={productionCastSeed}
                     />
                   )}
-                  <ShotMotion
-                    sceneIndex={index}
-                    sceneStartSec={scene.startSec}
-                    durationInFrames={durationFrames}
-                    cameraMotion={scene.cameraMotion}
-                    accent={textOnly}
-                    craft={craft}
-                  >
-                    <SceneDirector
+                  {authoredGraphic ? (
+                    <ViralScene
                       scene={{ ...scene, craft }}
                       themeColor={themeColor}
-                      sceneIndex={index}
-                      sceneCount={scenes.length}
-                      isLandscape={Boolean(videoData.isLandscape || videoData.format === 'landscape')}
-                      headingFont={serifHeading ? 'serif' : 'sans'}
+                      index={index}
+                      count={scenes.length}
+                      seed={String(videoData.jobId || videoData.title || 'studio')}
+                      craft={craft}
                     />
-                  </ShotMotion>
+                  ) : (
+                    <ShotMotion
+                      sceneIndex={index}
+                      sceneStartSec={scene.startSec}
+                      durationInFrames={durationFrames}
+                      cameraMotion={scene.cameraMotion}
+                      accent={textOnly}
+                      craft={craft}
+                    >
+                      <SceneDirector
+                        scene={{ ...scene, craft }}
+                        themeColor={themeColor}
+                        sceneIndex={index}
+                        sceneCount={scenes.length}
+                        isLandscape={Boolean(videoData.isLandscape || videoData.format === 'landscape')}
+                        headingFont={serifHeading ? 'serif' : 'sans'}
+                      />
+                    </ShotMotion>
+                  )}
                   {/* The interrupt line is a landscape/lower-third device. In the
                       full-frame vertical layout it painted over the headline. */}
                   {!graphicMode && !animated && (
