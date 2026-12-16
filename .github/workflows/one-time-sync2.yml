@@ -1,0 +1,56 @@
+name: One-time branch fix sync
+
+on:
+  push:
+    paths:
+      - .github/sync-source2.txt
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fix branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: fix/production-upgrade
+      - name: Apply verified studio fixes
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import urllib.request
+          from pathlib import Path
+          base = "https://raw.githubusercontent.com/piyushmal13/cinema-video-studio/46652bb2d88e5dcf4ed0caca2ba96712f1f0d3aa/"
+          files = [
+              "docs/CENTRAL_MULTI_AGENT_PRODUCTION_HOUSE.md",
+              "requirements.txt",
+              "scripts/agent_system.py",
+              "scripts/generate_assets.py",
+              "scripts/product_motion.py",
+              "scripts/production_orchestrator.py",
+              "scripts/smart_framing.py",
+              "scripts/speech_alignment.py",
+              "src/MainVideo.tsx",
+              "src/components/CinemaBackdrop.tsx",
+              "src/components/ProductMotionStage.tsx",
+              "src/components/ViralScene.tsx",
+              "tests/test_agent_system.py",
+          ]
+          for rel in files:
+              req = urllib.request.Request(base + rel, headers={"User-Agent": "cinema-sync/1.0"})
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  data = response.read()
+              if len(data) < 10:
+                  raise SystemExit("empty file: " + rel)
+              target = Path(rel)
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(data)
+              print("synced", rel, len(data))
+          PY
+          git config user.name "Cinema Studio Sync"
+          git config user.email "sync@users.noreply.github.com"
+          git add -A
+          git commit -m "fix(studio): fix duration fallback, vivid motion design, hybrid voice alignment and smart framing"
+          git push origin HEAD:fix/production-upgrade
