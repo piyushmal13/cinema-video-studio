@@ -1,0 +1,49 @@
+name: One-time visual review fix sync
+
+on:
+  push:
+    paths:
+      - .github/sync-source8.txt
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply visual review fixes
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import urllib.request
+          from pathlib import Path
+          base = "https://raw.githubusercontent.com/piyushmal13/cinema-video-studio/2ddc2f6ae425f92067ebf9f32c33ca13af9d970e/"
+          files = [
+              "src/components/ProductMotionStage.tsx",
+              "src/components/VfxOverlay.tsx",
+              "src/MainVideo.tsx",
+              ".github/production-request.json",
+          ]
+          for rel in files:
+              req = urllib.request.Request(base + rel, headers={"User-Agent": "cinema-sync/1.0"})
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  data = response.read()
+              if len(data) < 10:
+                  raise SystemExit("empty file: " + rel)
+              target = Path(rel)
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(data)
+              print("synced", rel, len(data))
+          PY
+          git config user.name "Cinema Studio Sync"
+          git config user.email "sync@users.noreply.github.com"
+          git checkout -B fix/visual-review-polish
+          git add -A
+          git commit -m "fix(render): strengthen lighting, motion track, grade and VFX clarity"
+          git push origin HEAD:fix/visual-review-polish --force
