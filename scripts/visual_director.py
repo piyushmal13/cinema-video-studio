@@ -1,0 +1,322 @@
+from __future__ import annotations
+
+import hashlib
+import re
+from typing import Any
+
+
+VISUAL_TREATMENTS = frozenset({
+    "hero_full_bleed",
+    "documentary_lower_third",
+    "editorial_split",
+    "editorial_cover",
+    "kinetic_typography",
+    "vertical_timeline",
+    "process_blueprint",
+    "comparative_split",
+    "data_stage",
+    "market_chart",
+    "orbit_stage",
+    "cinema_end_frame",
+    "immersive_photo",
+    "photo_essay",
+    "cinematic_side_caption",
+    "glass_widgets",
+    "studio_console",
+    "minimal_kinetic",
+    "floating_panels",
+    "feature_stack",
+    "dashboard_grid",
+    "demo_cta",
+    "character_stage",
+    "walk_cycle",
+    "product_stage",
+})
+
+# Scenes the renderer draws from scratch as real animation. They are authored
+# output, not stock footage with a caption, so they must never trigger a media
+# download and must not count against live-action media coverage.
+ANIMATED_SCENE_TYPES = frozenset({"character_explain", "cartoon_story", "three_d_product"})
+CHARACTER_SCENE_TYPES = frozenset({"character_explain", "cartoon_story"})
+
+CAMERA_MOTIONS = (
+    "zoom_in", "zoom_out", "pan_left", "pan_right", "dolly_push",
+    "tilt_up", "tilt_down", "drift_diagonal", "handheld", "static",
+)
+
+# Short-form reference edits are carried by clean cuts, not a dissolve on every
+# boundary. Keep cuts in the grammar even when no reference profile is loaded.
+TRANSITIONS = ("cut", "cut", "dissolve", "cut", "push", "cut", "wipe", "flash")
+
+_TYPE_ONLY_TREATMENTS = frozenset({
+    "kinetic_typography", "cinema_end_frame", "minimal_kinetic"
+})
+
+
+_TYPE_TREATMENTS = {
+    "cinema_hero": (
+        "hero_full_bleed", "editorial_cover", "documentary_lower_third",
+        "cinematic_side_caption", "immersive_photo",
+    ),
+    "editorial_montage": (
+        "immersive_photo", "photo_essay", "editorial_split",
+        "documentary_lower_third", "editorial_cover",
+    ),
+    "three_d_globe": ("orbit_stage", "studio_console", "hero_full_bleed", "cinematic_side_caption"),
+    "three_d_bars": ("glass_widgets", "data_stage", "market_chart"),
+    "data_viz": ("glass_widgets", "data_stage", "market_chart"),
+    "candlestick_chart": ("market_chart", "glass_widgets", "data_stage"),
+    "split_compare": (
+        "comparative_split", "editorial_split", "kinetic_typography",
+        "documentary_lower_third", "editorial_cover",
+    ),
+    "step_list": (
+        "vertical_timeline", "kinetic_typography", "editorial_cover",
+        "documentary_lower_third", "photo_essay",
+    ),
+    "process_diagram": (
+        "process_blueprint", "kinetic_typography", "editorial_split",
+        "documentary_lower_third", "editorial_cover",
+    ),
+    "kinetic_type": ("kinetic_typography", "minimal_kinetic", "editorial_cover"),
+    "cinema_outro": ("cinema_end_frame", "hero_full_bleed"),
+    "character_explain": ("character_stage", "walk_cycle", "kinetic_typography"),
+    "cartoon_story": ("walk_cycle", "character_stage", "cinematic_side_caption"),
+    "three_d_product": ("product_stage", "orbit_stage", "hero_full_bleed"),
+}
+
+_GENERIC_TREATMENTS = (
+    "hero_full_bleed",
+    "documentary_lower_third",
+    "editorial_split",
+    "editorial_cover",
+    "kinetic_typography",
+    "immersive_photo",
+    "photo_essay",
+    "cinematic_side_caption",
+    "glass_widgets",
+    "studio_console",
+)
+
+
+def _hash_int(*parts: object) -> int:
+    raw = "\0".join(str(part) for part in parts).encode("utf-8")
+    return int(hashlib.sha256(raw).hexdigest()[:8], 16)
+
+
+def _shot_size(query: str, index: int, seed: int) -> str:
+    text = query.casefold()
+    if re.search(r"\b(?:macro|microscopic|texture|detail|close[- ]?up)\b", text):
+        return "macro"
+    if re.search(r"\b(?:aerial|drone|overhead|bird.?s.?eye)\b", text):
+        return "aerial"
+    if re.search(r"\b(?:wide|panorama|landscape|establishing)\b", text):
+        return "wide"
+    if re.search(r"\b(?:person|people|worker|analyst|crowd|human|hands)\b", text):
+        return "human"
+    return ("wide", "medium", "closeup", "overhead", "low_angle", "detail")[(seed + index) % 6]
+
+
+def _caption_style(treatment: str, topic_kind: str) -> str:
+    if topic_kind == "market_update":
+        return "ticker"
+    if treatment in {"kinetic_typography", "hero_full_bleed", "cinema_end_frame"}:
+        return "minimal"
+    if treatment in {"documentary_lower_third", "photo_essay", "immersive_photo"}:
+        return "documentary"
+    return "karaoke"
+
+
+def _motif_for(text: str) -> str:
+    value = text.casefold()
+    rules = (
+        ("growth", r"\b(?:gain|grow|growth|rise|profit|surge|increase|scale|record|up)\b"),
+        ("money", r"\b(?:money|price|cost|coin|dollar|rupee|salary|revenue|invest|capital)\b"),
+        ("idea", r"\b(?:idea|think|insight|learn|brain|light|discover|why|question|imagine)\b"),
+        ("process", r"\b(?:process|system|step|workflow|machine|automate|pipeline|how)\b"),
+        ("warning", r"\b(?:risk|danger|warn|mistake|loss|crash|avoid|problem|fail)\b"),
+        ("data", r"\b(?:data|metric|chart|number|stat|measure|report)\b"),
+    )
+    for motif, pattern in rules:
+        if re.search(pattern, value):
+            return motif
+    return "orbit"
+
+
+def apply_motion_direction(
+    scenes: list[dict[str, Any]],
+    topic_kind: str,
+    job_id: str,
+    animated_budget: int = 0,
+) -> list[dict[str, Any]]:
+    """Keep ordinary reels footage-led; never inject generic cartoon actors.
+
+    Character animation is opt-in at the scene level via
+    ``characterStoryRequested: true``. The default production path is real
+    footage, editorial photography, product/UI imagery and authored graphics.
+    """
+    del job_id, animated_budget
+    if not scenes:
+        return scenes
+
+    for scene in scenes:
+        if not isinstance(scene, dict):
+            continue
+        scene_type = str(scene.get("type", ""))
+        if scene_type not in CHARACTER_SCENE_TYPES:
+            continue
+        if scene.get("characterStoryRequested") is True and topic_kind == "story":
+            continue
+
+        # Reclassify before media acquisition so the asset waterfall can
+        # retrieve a concrete shot instead of rendering a generic character.
+        scene["type"] = "editorial_montage"
+        if scene.get("visualTreatment") in {"character_stage", "walk_cycle"}:
+            scene["visualTreatment"] = "immersive_photo"
+        scene["mediaMode"] = "video"
+        for key in (
+            "characterAction", "characterStyle", "characterCount",
+            "motif", "characterStoryRequested",
+        ):
+            scene.pop(key, None)
+    return scenes
+
+def assign_visual_language(
+    scenes: list[dict[str, Any]],
+    topic_kind: str,
+    job_id: str,
+    orientation: str = "vertical",
+    avoid_treatments: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Give every scene an authored composition, camera grammar and transition.
+
+    The language layer is deliberately separate from scene meaning: the AI still
+    chooses what each shot depicts, while this director ensures the finished film
+    does not become one repeated headline-card template.
+
+    ``avoid_treatments`` carries the previous production's per-scene treatment
+    sequence. When supplied, the director steps to a different treatment at the
+    same position, so two consecutive reels cannot repeat one visual rotation.
+    """
+    if not scenes:
+        return scenes
+
+    previous_treatments = [
+        str(item).strip() for item in (avoid_treatments or []) if str(item).strip()
+    ]
+    recent_treatments: list[str] = []
+    recent_motions: list[str] = []
+    previous_transition = ""
+    for index, scene in enumerate(scenes):
+        scene_type = str(scene.get("type", "editorial_montage"))
+        options = _TYPE_TREATMENTS.get(scene_type, _GENERIC_TREATMENTS)
+        if (
+            scene_type in {"data_viz", "three_d_bars", "candlestick_chart"}
+            and not scene.get("barValues")
+            and not scene.get("statValue")
+        ):
+            # Never stage an empty chart. Without sourced numbers, use a
+            # designed type beat instead of implying data that does not exist.
+            options = (
+                "kinetic_typography",
+                "documentary_lower_third",
+                "editorial_cover",
+                "cinematic_side_caption",
+            )
+        seed = _hash_int(job_id, topic_kind, index, scene.get("headline", ""))
+        requested = str(scene.get("visualTreatment", "")).strip()
+        if requested not in VISUAL_TREATMENTS:
+            requested = ""
+        if requested in {"floating_panels", "feature_stack", "dashboard_grid"} and not scene.get("bullets"):
+            requested = ""
+        if requested == "demo_cta" and (topic_kind != "commercial" or not scene.get("subline")):
+            requested = ""
+
+        ranked = list(options)
+        offset = seed % len(ranked)
+        ranked = ranked[offset:] + ranked[:offset]
+        ranked.extend(item for item in _GENERIC_TREATMENTS if item not in ranked)
+
+        banned = set(recent_treatments[-2:])
+        if index < len(previous_treatments):
+            banned.add(previous_treatments[index])
+        chosen = requested if requested and requested not in banned else next(
+            (item for item in ranked if item not in banned),
+            ranked[0],
+        )
+        if chosen in recent_treatments[-2:] or (
+            index < len(previous_treatments)
+            and chosen == previous_treatments[index]
+        ):
+            chosen = next(
+                (item for item in ranked if item not in banned),
+                chosen,
+            )
+        if index == 0 and chosen in _TYPE_ONLY_TREATMENTS:
+            # The hook must show a real subject, not a full-frame type card.
+            # This also protects against a storyboard that explicitly requests
+            # kinetic_typography for scene one.
+            chosen = next(
+                (item for item in ranked
+                 if item not in _TYPE_ONLY_TREATMENTS and item not in banned),
+                "hero_full_bleed",
+            )
+        scene["visualTreatment"] = chosen
+        recent_treatments.append(chosen)
+
+        scene["shotSize"] = _shot_size(
+            str(scene.get("visualQuery", "")), index, seed
+        )
+        scene["textSide"] = "right" if (seed + index) % 2 else "left"
+        scene["captionStyle"] = _caption_style(chosen, topic_kind)
+
+        # --- MOTION COORDINATION ---
+        # Production signature provides subtle ambient motion only.
+        # Per-scene cameraMotion takes primary responsibility.
+        # We ensure cameraMotion diversity and prevent the signature
+        # from overriding or conflicting with scene-level motion.
+        
+        current_motion = scene.get("cameraMotion")
+        if current_motion not in CAMERA_MOTIONS:
+            current_motion = ""
+        
+        # Build motion order seeded per production, but step past recently used
+        motion_offset = seed % len(CAMERA_MOTIONS)
+        motion_order = CAMERA_MOTIONS[motion_offset:] + CAMERA_MOTIONS[:motion_offset]
+        
+        if not current_motion or current_motion in recent_motions[-2:]:
+            # Step past the last 2 used motions, but also ensure we don't pick
+            # a motion that would conflict with the production signature's dominant motif
+            forbidden = set(recent_motions[-2:])
+            # If production signature has a dominant motif, avoid its primary direction
+            sig_motif = str(scene.get("productionSignatureMotif", "")).lower()
+            if sig_motif == "ticker_tape":
+                forbidden.add("zoom_in")  # ticker + zoom creates overwhelming motion
+            if sig_motif == "chart_animation":
+                forbidden.add("pulse_rings")  # chart anim + pulse rings = too busy
+            current_motion = next(
+                (item for item in motion_order if item not in forbidden),
+                motion_order[0],
+            )
+        scene["cameraMotion"] = current_motion
+        recent_motions.append(current_motion)
+
+        # CRITICAL: Also store the primary motif for this scene so the
+        # ProductionSignature can coordinate (not conflict)
+        scene["productionSignatureMotif"] = current_motion
+
+        transition_offset = (seed // 7 + index) % len(TRANSITIONS)
+        transition_order = TRANSITIONS[transition_offset:] + TRANSITIONS[:transition_offset]
+        transition = next(
+            (item for item in transition_order if item != previous_transition),
+            transition_order[0],
+        )
+        scene["transitionStyle"] = transition
+        previous_transition = transition
+
+        # A landscape film benefits from side-by-side information; a portrait cut
+        # should reserve vertical space and favour stacked / tall-safe compositions.
+        scene["composition"] = (
+            "widescreen" if orientation == "landscape" else "portrait"
+        )
+    return scenes
