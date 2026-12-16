@@ -1,0 +1,57 @@
+name: One-time final format playbook sync
+
+on:
+  push:
+    paths:
+      - .github/sync-source6.txt
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: feat/ultimate-format-vfx2
+      - name: Apply format playbook and VFX upgrades
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import urllib.request
+          from pathlib import Path
+          base = "https://raw.githubusercontent.com/piyushmal13/cinema-video-studio/3ed1bdedb39fced73a58851450c3f55a07280fc4/"
+          files = [
+              "docs/FORMAT_BRAINSTORM_DIRECTORY.json",
+              "docs/ULTIMATE_FORMAT_AND_VFX_UPGRADE.md",
+              "orchestration/n8n/cinema-production-workflow.json",
+              "scripts/agent_system.py",
+              "scripts/format_playbooks.py",
+              "scripts/generate_assets.py",
+              "scripts/master_approval.py",
+              "scripts/telegram_polling_bot.py",
+              "src/MainVideo.tsx",
+              "src/components/VfxOverlay.tsx",
+              "src/types.ts",
+              "tests/test_agent_system.py",
+              "tests/test_format_playbooks.py",
+              "tests/test_master_approval.py",
+          ]
+          for rel in files:
+              req = urllib.request.Request(base + rel, headers={"User-Agent": "cinema-sync/1.0"})
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  data = response.read()
+              if len(data) < 10:
+                  raise SystemExit("empty file: " + rel)
+              target = Path(rel)
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(data)
+              print("synced", rel, len(data))
+          PY
+          git config user.name "Cinema Studio Sync"
+          git config user.email "sync@users.noreply.github.com"
+          git add -A
+          git commit -m "feat(studio): add format playbook trees, master approval gate and VFX overlay"
+          git push origin HEAD:feat/ultimate-format-vfx2
