@@ -1,0 +1,58 @@
+name: One-time restore and research sync
+
+on:
+  push:
+    paths:
+      - .github/sync-source12.txt
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply restore and research upgrade files
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import urllib.request
+          from pathlib import Path
+          base = "https://raw.githubusercontent.com/piyushmal13/cinema-video-studio/1ed5a2851453b56f45773f43c63f491224a70b4c/"
+          files = [
+              ".github/production-request.json",
+              "scripts/agent_system.py",
+              "scripts/cinematic_studio.py",
+              "scripts/creative_director.py",
+              "scripts/deep_research.py",
+              "scripts/generate_assets.py",
+              "scripts/master_director.py",
+              "src/components/ProductMotionStage.tsx",
+              "tests/test_agent_system.py",
+              "tests/test_cinematic_studio.py",
+              "tests/test_kokoro_tts.py",
+              "tests/test_production_request.py",
+              "tests/test_source_integrity.py",
+          ]
+          for rel in files:
+              req = urllib.request.Request(base + rel, headers={"User-Agent": "cinema-sync/1.0"})
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  data = response.read()
+              if len(data) < 10:
+                  raise SystemExit("empty file: " + rel)
+              target = Path(rel)
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(data)
+              print("synced", rel, len(data))
+          PY
+          git config user.name "Cinema Studio Sync"
+          git config user.email "sync@users.noreply.github.com"
+          git checkout -B fix/restore-render-research
+          git add -A
+          git commit -m "fix(render): restore real source files and deepen research and final-cut craft"
+          git push origin HEAD:fix/restore-render-research --force
