@@ -261,6 +261,9 @@ jobs:
             out/delivery_manifest.json
             out/product_intelligence_report.json
             out/creative_intelligence_report.json
+            out/deep_research_report.json
+            out/final_cut_competition.json
+            out/format_playbook.json
             out/agent_manifest.json
             out/enhancement_report.json
             out/render_quality_report.json
