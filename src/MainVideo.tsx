@@ -486,8 +486,9 @@ export const MainVideo: React.FC<VideoProps> = (props) => {
                     </ShotMotion>
                   )}
                   {/* The interrupt line is a landscape/lower-third device. In the
-                      full-frame vertical layout it painted over the headline. */}
-                  {!graphicMode && !animated && (
+                      full-frame vertical layout it painted over the headline.
+                      Supplied scripts keep only script words and captions. */}
+                  {!graphicMode && !animated && String(videoData.inputMode || '') !== 'script' && (
                     <CaptionInterrupt
                       sceneStartSec={scene.startSec}
                       themeColor={themeColor}
